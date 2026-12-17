@@ -18,7 +18,10 @@ export default function Home() {
 
   return (
     <main style={{ maxWidth: 760, margin: '0 auto', padding: '2.5rem 1.25rem' }}>
-      <h1 style={{ marginBottom: 4 }}>Loja eMola</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <h1 style={{ marginBottom: 4 }}>Loja eMola</h1>
+        <Link href="/admin" style={{ fontSize: 14 }}>Administração</Link>
+      </div>
       <p style={{ color: '#666', marginTop: 0 }}>
         Escolha um produto. Vê o preço antes de pagar e aprova no seu telemóvel.
       </p>

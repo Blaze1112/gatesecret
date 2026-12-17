@@ -51,6 +51,27 @@ router.get('/', async (req, res) => {
   }
 })
 
+// Admin: os produtos do próprio comerciante (inclui inativos).
+// Definido ANTES de /:id para não ser capturado por ele.
+router.get('/mine', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('products')
+      .select('*')
+      .eq('merchant_id', req.user.id)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Erro ao listar produtos do comerciante:', error)
+      return res.status(500).json({ success: false, error: error.message })
+    }
+    return res.status(200).json({ success: true, data })
+  } catch (err) {
+    console.error('Exceção em listMyProducts:', err)
+    return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
+  }
+})
+
 router.get('/:id', async (req, res) => {
   try {
     const { data, error } = await supabase
