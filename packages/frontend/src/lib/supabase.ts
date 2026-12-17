@@ -9,8 +9,8 @@ import { createBrowserClient } from '@supabase/ssr'
  * - Formulários: insert/update de leads/transactions
  * 
  * As chaves vêm das env vars:
- * - NEXT_PUBLIC_SUPABASE_URL (pública, pode ir pro Vercel)
- * - NEXT_PUBLIC_SUPABASE_ANON_KEY (pública, pode ir pro Vercel)
+ * - NEXT_PUBLIC_SUPABASE_URL (pública, vai para o browser)
+ * - NEXT_PUBLIC_SUPABASE_ANON_KEY (pública, vai para o browser)
  */
 export const supabase = createBrowserClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
