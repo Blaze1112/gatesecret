@@ -1,74 +1,89 @@
 /**
- * Rotas da API principal (emola) usando Supabase Client.
- * 
- * Contém os endpoints principais do sistema:
- * - OTP (one-time password) para login/validação
- * - Login de usuários
- * - Consulta de saldo
- * - Transferências e voucher
- * - Gateway de pagamentos
- * - Check de conta
+ * Rotas principais (montadas em /api/emola).
+ *
+ * Públicas:      POST /request-otp, POST /verify-otp
+ * Autenticadas:  GET/PATCH /user, GET /saldo, POST /transfer, POST /voucher,
+ *                POST /gateway/process, POST /check-acc
+ *
+ * O backend usa o cliente admin (service role), que contorna o RLS:
+ * por isso cada consulta filtra explicitamente por `req.user.id`.
  */
 
-import { supabase } from '../supabaseClient.js'
+import { Router } from 'express'
+import { supabase, createAuthClient } from '../supabaseClient.js'
+import { requireAuth } from '../middleware/auth.js'
+
+const router = Router()
+
+const DEFAULT_CURRENCY = process.env.DEFAULT_CURRENCY || 'MZN'
+
+// Tipos de transação que somam ao saldo; os restantes (transfer, payment, ...) subtraem.
+// 'check' é só um registo (valor 0) e é ignorado.
+const CREDIT_TYPES = ['deposit', 'credit']
+const IGNORED_TYPES = ['check']
+
+// Erros lançados pela função transfer_funds no Postgres
+const TRANSFER_ERRORS = {
+  INVALID_AMOUNT: { status: 400, message: 'Valor deve ser um número maior que zero' },
+  RECIPIENT_NOT_FOUND: { status: 404, message: 'Destinatário não encontrado' },
+  SELF_TRANSFER: { status: 400, message: 'Não pode transferir para si próprio' },
+  INSUFFICIENT_FUNDS: { status: 422, message: 'Saldo insuficiente' }
+}
+
+function parseAmount(value) {
+  const amount = typeof value === 'string' ? Number(value) : value
+  return typeof amount === 'number' && Number.isFinite(amount) && amount > 0 ? amount : null
+}
 
 // ---------------------------------------------------------------------------
-// AUTENTICAÇÃO / OTP
+// AUTENTICAÇÃO / OTP (públicas)
 // ---------------------------------------------------------------------------
 
 /**
  * POST /api/emola/request-otp
- * Solicita um código OTP para autenticação.
- * 
- * Corpo: { email: string }
- * 
- * Retorna: { success: true, data: { session_id } }
+ * Corpo: { email }
+ * Envia um código OTP por email.
  */
-export async function requestOtp(req, res) {
+router.post('/request-otp', async (req, res) => {
   try {
-    const { email } = req.body
+    const { email } = req.body || {}
 
     if (!email) {
       return res.status(400).json({ success: false, error: 'Email é obrigatório' })
     }
 
-    // Usa a auth do Supabase para enviar OTP por email
-    const { data, error } = await supabase.auth.signInWithOtp({
-      email
-    })
+    const { error } = await createAuthClient().auth.signInWithOtp({ email })
 
     if (error) {
       console.error('Erro ao solicitar OTP:', error)
       return res.status(500).json({ success: false, error: error.message })
     }
 
-    return res.status(200).json({ success: true, data })
+    return res.status(200).json({ success: true, data: { message: 'Código enviado' } })
   } catch (err) {
     console.error('Exceção em requestOtp:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 /**
  * POST /api/emola/verify-otp
- * Verifica o código OTP e login o usuário.
- * 
- * Corpo: { email: string, otp: string }
- * 
- * Retorna: { success: true, data: { user } }
+ * Corpo: { email, otp }
+ * Devolve o utilizador e a sessão. Use `session.access_token` no header
+ * `Authorization: Bearer <token>` das rotas autenticadas.
  */
-export async function verifyOtp(req, res) {
+router.post('/verify-otp', async (req, res) => {
   try {
-    const { email, otp } = req.body
+    const { email, otp } = req.body || {}
 
-    if (!otp) {
-      return res.status(400).json({ success: false, error: 'Código OTP é obrigatório' })
+    if (!email || !otp) {
+      return res.status(400).json({ success: false, error: 'Email e código OTP são obrigatórios' })
     }
 
-    const { data, error } = await supabase.auth.verifyOtp({
+    const { data, error } = await createAuthClient().auth.verifyOtp({
       email,
-      token: otp,
-      type: 'email' // ou 'sms' se usar SMS
+      token: String(otp),
+      type: 'email'
     })
 
     if (error) {
@@ -76,33 +91,48 @@ export async function verifyOtp(req, res) {
       return res.status(400).json({ success: false, error: error.message })
     }
 
-    // Retorna o usuário logado (pode ser usado para setar sessão no NextAuth)
-    return res.status(200).json({ success: true, data: { user: data.user } })
+    const { session, user } = data
+    return res.status(200).json({
+      success: true,
+      data: {
+        user,
+        session: session && {
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+          expires_at: session.expires_at
+        }
+      }
+    })
   } catch (err) {
     console.error('Exceção em verifyOtp:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
+
+// Daqui para baixo todas as rotas exigem autenticação
+router.use(requireAuth)
 
 // ---------------------------------------------------------------------------
-// USUÁRIO / PERFIL
+// UTILIZADOR / PERFIL
 // ---------------------------------------------------------------------------
 
 /**
  * GET /api/emola/user
- * Retorna o perfil do usuário autenticado.
  */
-export async function getUser(req, res) {
+router.get('/user', async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('users')
       .select('*')
       .eq('id', req.user.id)
-      .single()
+      .maybeSingle()
 
     if (error) {
-      console.error('Erro ao buscar usuário:', error)
+      console.error('Erro ao buscar utilizador:', error)
       return res.status(500).json({ success: false, error: error.message })
+    }
+    if (!data) {
+      return res.status(404).json({ success: false, error: 'Perfil não encontrado' })
     }
 
     return res.status(200).json({ success: true, data })
@@ -110,26 +140,36 @@ export async function getUser(req, res) {
     console.error('Exceção em getUser:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 /**
  * PATCH /api/emola/user
- * Atualiza o perfil do usuário (nome, avatar, etc.).
+ * Corpo: { full_name?, avatar_url? }
  */
-export async function updateUser(req, res) {
+router.patch('/user', async (req, res) => {
   try {
-    const { full_name, avatar_url } = req.body
+    const { full_name, avatar_url } = req.body || {}
+    const updates = {}
+    if (full_name !== undefined) updates.full_name = full_name
+    if (avatar_url !== undefined) updates.avatar_url = avatar_url
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ success: false, error: 'Nenhum campo para atualizar' })
+    }
 
     const { data, error } = await supabase
       .from('users')
-      .update({ full_name, avatar_url, updated_at: new Date().toISOString() })
+      .update({ ...updates, updated_at: new Date().toISOString() })
       .eq('id', req.user.id)
       .select()
-      .single()
+      .maybeSingle()
 
     if (error) {
-      console.error('Erro ao atualizar usuário:', error)
+      console.error('Erro ao atualizar utilizador:', error)
       return res.status(500).json({ success: false, error: error.message })
+    }
+    if (!data) {
+      return res.status(404).json({ success: false, error: 'Perfil não encontrado' })
     }
 
     return res.status(200).json({ success: true, data })
@@ -137,7 +177,7 @@ export async function updateUser(req, res) {
     console.error('Exceção em updateUser:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 // ---------------------------------------------------------------------------
 // SALDO
@@ -145,43 +185,34 @@ export async function updateUser(req, res) {
 
 /**
  * GET /api/emola/saldo
- * Retorna o saldo atual do usuário.
- * 
- * A tabela de transações é usada para calcular o saldo baseado em
- * entradas e saídas (deposit, withdrawal, transfer).
+ * Calcula o saldo a partir das transações concluídas do utilizador.
  */
-export async function getSaldo(req, res) {
+router.get('/saldo', async (req, res) => {
   try {
-    // Busca todas as transações do usuário
-    const { data: transactions, error: txError } = await supabase
+    const { data: transactions, error } = await supabase
       .from('transactions')
       .select('amount, type')
       .eq('user_id', req.user.id)
+      .eq('status', 'completed')
 
-    if (txError) {
-      console.error('Erro ao buscar transações:', txError)
-      return res.status(500).json({ success: false, error: txError.message })
+    if (error) {
+      console.error('Erro ao buscar transações:', error)
+      return res.status(500).json({ success: false, error: error.message })
     }
 
-    // Calcula o saldo: soma dos depósitos menos saques/transferências
     let saldo = 0
-    if (transactions) {
-      transactions.forEach(tx => {
-        if (tx.type === 'deposit' || tx.type === 'credit') {
-          saldo += tx.amount
-        } else {
-          // withdrawal, transfer, fee etc.
-          saldo -= tx.amount
-        }
-      })
+    for (const tx of transactions || []) {
+      if (IGNORED_TYPES.includes(tx.type)) continue
+      const amount = Number(tx.amount) || 0
+      saldo += CREDIT_TYPES.includes(tx.type) ? amount : -amount
     }
 
-    return res.status(200).json({ success: true, data: { saldo } })
+    return res.status(200).json({ success: true, data: { saldo, currency: DEFAULT_CURRENCY } })
   } catch (err) {
     console.error('Exceção em getSaldo:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 // ---------------------------------------------------------------------------
 // TRANSFERÊNCIAS
@@ -189,62 +220,53 @@ export async function getSaldo(req, res) {
 
 /**
  * POST /api/emola/transfer
- * Cria uma nova transferência.
- * 
- * Corpo: {
- *   target_email: string,
- *   amount: number,
- *   description: string (opcional)
- * }
- * 
- * Esta é uma transferência simulada/integração com gateway.
- * Em produção real, esta função também chamaria o provedor de pagamento.
+ * Corpo: { target_email, amount, description? }
+ *
+ * Transferência interna entre utilizadores: falha com 422 se o saldo não
+ * chegar, 404 se o email de destino não tiver conta. Debita o remetente
+ * (type 'transfer') e credita o destinatário (type 'credit').
  */
-export async function createTransfer(req, res) {
+router.post('/transfer', async (req, res) => {
   try {
-    const { target_email, amount, description } = req.body
+    const { target_email, description } = req.body || {}
+    const amount = parseAmount(req.body?.amount)
 
-    if (!target_email || !amount) {
-      return res.status(400).json({ success: false, error: 'Email alvo e valor são obrigatórios' })
+    if (!target_email) {
+      return res.status(400).json({ success: false, error: 'Email de destino é obrigatório' })
+    }
+    if (amount === null) {
+      return res.status(400).json({ success: false, error: 'Valor deve ser um número maior que zero' })
     }
 
-    if (amount <= 0) {
-      return res.status(400).json({ success: false, error: 'Valor deve ser maior que zero' })
+    // Verificação de saldo, débito e crédito numa só transação no Postgres
+    // (ver supabase/migrations/*_transactions_type_and_transfer.sql).
+    const { data, error } = await supabase.rpc('transfer_funds', {
+      p_sender: req.user.id,
+      p_target_email: String(target_email).trim(),
+      p_amount: amount,
+      p_currency: DEFAULT_CURRENCY,
+      p_description: description || null
+    })
+
+    if (error) {
+      const known = TRANSFER_ERRORS[Object.keys(TRANSFER_ERRORS).find((code) => error.message?.includes(code))]
+      if (known) {
+        return res.status(known.status).json({ success: false, error: known.message })
+      }
+      console.error('Erro na transferência:', error)
+      return res.status(500).json({ success: false, error: error.message })
     }
 
-    // 1. Registra a transação no banco
-    const { data: tx, error: txError } = await supabase
-      .from('transactions')
-      .insert([{
-        user_id: req.user.id,
-        lead_id: null, // pode ser associado a um lead se necessário
-        amount,
-        currency: 'BRL', // ou de configuração
-        status: 'pending', // inicial: pending -> completed após gateway confirmar
-        description: description || 'Transferência via eMola Gateway',
-        created_at: new Date().toISOString()
-      }])
-      .select()
-      .single()
-
-    if (txError) {
-      console.error('Erro ao registrar transação:', txError)
-      return res.status(500).json({ success: false, error: txError.message })
-    }
-
-    // 2. Em um sistema real, aqui chamaríamos o gateway de pagamento
-    // Por enquanto, marcamos como completed (transferência simulada)
-    await supabase
-      .from('transactions')
-      .update({ status: 'completed' })
-      .eq('id', tx.data.id)
-
-    return res.status(201).json({ success: true, data: { transactionId: tx.data.id } })
+    const result = Array.isArray(data) ? data[0] : data
+    return res.status(201).json({
+      success: true,
+      data: { transactionId: result?.debit_id, status: 'completed' }
+    })
   } catch (err) {
     console.error('Exceção em createTransfer:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 // ---------------------------------------------------------------------------
 // VOUCHER / CÓDIGO PROMOCIONAL
@@ -252,28 +274,18 @@ export async function createTransfer(req, res) {
 
 /**
  * POST /api/emola/voucher
- * Resgata um código de voucher/promocional.
- * 
- * Corpo: { code: string }
- * 
- * Lógica simplificada: verifica se código existe e aplica crédito.
+ * Corpo: { code }
+ * TODO: validação real do voucher (ainda simulado).
  */
-export async function redeemVoucher(req, res) {
-  try {
-    const { code } = req.body
+router.post('/voucher', async (req, res) => {
+  const { code } = req.body || {}
 
-    if (!code) {
-      return res.status(400).json({ success: false, error: 'Código do voucher é obrigatório' })
-    }
-
-    // TODO: Implementar lógica real de validação de voucher
-    // Por enquanto, resposta genérica
-    return res.status(200).json({ success: true, data: { message: 'Voucher processado (simulado)' } })
-  } catch (err) {
-    console.error('Exceção em redeemVoucher:', err)
-    return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
+  if (!code) {
+    return res.status(400).json({ success: false, error: 'Código do voucher é obrigatório' })
   }
-}
+
+  return res.status(200).json({ success: true, data: { message: 'Voucher processado (simulado)' } })
+})
 
 // ---------------------------------------------------------------------------
 // GATEWAY DE PAGAMENTOS
@@ -281,87 +293,85 @@ export async function redeemVoucher(req, res) {
 
 /**
  * POST /api/emola/gateway/process
- * Processa um pagamento pelo gateway.
- * 
- * Corpo: { amount: number, payment_method_id: string, ... }
- * 
- * Lógica: registra transação como pending, depois simula confirmação do gateway.
+ * Corpo: { amount, description? }
+ *
+ * Pagamento simulado: regista como pending e depois como completed.
  */
-export async function processGateway(req, res) {
+router.post('/gateway/process', async (req, res) => {
   try {
-    const { amount, payment_method_id, ...rest } = req.body
+    const amount = parseAmount(req.body?.amount)
+    const { description } = req.body || {}
 
-    if (!amount) {
-      return res.status(400).json({ success: false, error: 'Valor é obrigatório' })
+    if (amount === null) {
+      return res.status(400).json({ success: false, error: 'Valor deve ser um número maior que zero' })
     }
 
-    // 1. Registra transação inicial
     const { data: tx, error: txError } = await supabase
       .from('transactions')
       .insert([{
         user_id: req.user.id,
         amount,
-        currency: 'BRL',
+        currency: DEFAULT_CURRENCY,
+        type: 'payment',
         status: 'pending',
-        description: 'Pagamento via gateway',
-        ...rest
+        description: description || 'Pagamento via gateway'
       }])
       .select()
       .single()
 
     if (txError) {
+      console.error('Erro ao registar pagamento:', txError)
       return res.status(500).json({ success: false, error: txError.message })
     }
 
-    // 2. Simula confirmação do gateway (em produção, seria chamada API do provedor)
-    await supabase
+    // Simulação: o gateway confirma imediatamente
+    const { error: updateError } = await supabase
       .from('transactions')
-      .update({ status: 'completed' })
-      .eq('id', tx.data.id)
+      .update({ status: 'completed', updated_at: new Date().toISOString() })
+      .eq('id', tx.id)
 
-    return res.status(200).json({ success: true, data: { transactionId: tx.data.id, status: 'completed' } })
+    if (updateError) {
+      console.error('Erro ao concluir pagamento:', updateError)
+      return res.status(500).json({ success: false, error: updateError.message })
+    }
+
+    return res.status(200).json({ success: true, data: { transactionId: tx.id, status: 'completed' } })
   } catch (err) {
     console.error('Exceção em processGateway:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 // ---------------------------------------------------------------------------
-// CHECK DE CONTA
+// VERIFICAÇÃO DE CONTA
 // ---------------------------------------------------------------------------
 
 /**
  * POST /api/emola/check-acc
- * Verifica status da conta do usuário.
- * 
- * Corpo: { account_number: string, agency: string }
- * 
- * Registra um check de conta e retorna status.
+ * Corpo: { account_number, agency }
+ * Regista a verificação (tipo 'check', valor 0) e devolve o estado.
  */
-export async function checkAcc(req, res) {
+router.post('/check-acc', async (req, res) => {
   try {
-    const { account_number, agency } = req.body
+    const { account_number, agency } = req.body || {}
 
     if (!account_number || !agency) {
       return res.status(400).json({ success: false, error: 'Número da conta e agência são obrigatórios' })
     }
 
-    // Registra o check no banco
-    const { data, error } = await supabase
-      .from('transactions') // Reutilizando tabela transactions para logs de check
+    const { error } = await supabase
+      .from('transactions')
       .insert([{
         user_id: req.user.id,
         amount: 0,
-        currency: 'BRL',
+        currency: DEFAULT_CURRENCY,
         type: 'check',
         status: 'completed',
-        description: `Check de conta: ${account_number}/${agency}`,
-        created_at: new Date().toISOString()
+        description: `Verificação de conta: ${account_number}/${agency}`
       }])
-      .select()
-      .single()
 
     if (error) {
+      console.error('Erro ao registar verificação:', error)
       return res.status(500).json({ success: false, error: error.message })
     }
 
@@ -370,17 +380,6 @@ export async function checkAcc(req, res) {
     console.error('Exceção em checkAcc:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
-// Exporta todas as funções para o roteador Express
-export {
-  requestOtp,
-  verifyOtp,
-  getUser,
-  updateUser,
-  getSaldo,
-  createTransfer,
-  redeemVoucher,
-  processGateway,
-  checkAcc
-}
+export default router

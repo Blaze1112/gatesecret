@@ -1,0 +1,39 @@
+# Blueprint do Render: backend (API) + frontend (site estático).
+# Render Dashboard > New > Blueprint > escolher este repositório.
+# Base de dados e autenticação: Supabase (ver supabase/migrations).
+services:
+  # API Express
+  - type: web
+    name: emola-gateway-backend
+    runtime: node
+    buildCommand: npm ci --workspace=@emola/backend
+    startCommand: npm start --workspace=@emola/backend
+    healthCheckPath: /health
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: DEFAULT_CURRENCY
+        value: MZN
+      # URL do frontend no Render, ex.: https://emola-gateway-frontend.onrender.com
+      - key: CORS_ORIGINS
+        sync: false
+
+  # Frontend Next.js exportado como site estático
+  - type: web
+    name: emola-gateway-frontend
+    runtime: static
+    buildCommand: npm ci --workspace=@emola/frontend && npm run build --workspace=@emola/frontend
+    staticPublishPath: packages/frontend/out
+    envVars:
+      # As variáveis NEXT_PUBLIC_* são lidas durante o build
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+      # URL do backend no Render, ex.: https://emola-gateway-backend.onrender.com
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
