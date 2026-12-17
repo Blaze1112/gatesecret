@@ -1,42 +1,54 @@
 /**
- * Ponto de entrada do backend Express para Render.
- * 
- * Este arquivo:
- * - Importa o aplicativo Express configurado nas rotas
- * - Escuta na porta definida pela variável de ambiente PORT (fornecida pelo Render)
- * - Conecta ao Supabase usando as credenciais das env vars
+ * Ponto de entrada do backend Express (deploy no Render).
+ *
+ * Variáveis de ambiente: ver packages/backend/.env.example
  */
 
-// Importar o aplicativo Express configurado com as rotas
-const express = require('express');
-const app = express();
+import 'dotenv/config'
+import express from 'express'
+import cors from 'cors'
 
-// Middleware para parsear JSON body
-app.use(express.json());
+const { default: leadsRoutes } = await import('./src/routes/leads.js')
+const { default: emolaRoutes } = await import('./src/routes/emola.js')
 
-// Importar as rotas
-const leadsRoutes = require('./routes/leads');
-const emolaRoutes = require('./routes/emola');
+const app = express()
 
-// Usar as rotas prefixadas
-app.use('/api/leads', leadsRoutes);
-app.use('/api/emola', emolaRoutes);
+const corsOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map(origin => origin.trim())
+  .filter(Boolean)
 
-// Define a porta - Render fornece essa variável de ambiente
-const PORT = process.env.PORT || 3000;
+app.use(cors(corsOrigins.length > 0 ? { origin: corsOrigins } : undefined))
+app.use(express.json())
 
-// Iniciar servidor
-app.listen(PORT, () => {
-  console.log(`🚀 Backend em execução na porta ${PORT}`);
-  console.log(`📚 Rotas disponíveis: /api/leads, /api/emola`);
-}).on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.log(`⚠️ Porta ${PORT} em uso, tentar reiniciar`);
-  } else {
-    console.log(`❌ Erro ao iniciar servidor: ${err.message}`);
+// Health check (usado pelo Render)
+app.get('/health', (req, res) => res.json({ status: 'ok' }))
+
+app.use('/api/leads', leadsRoutes)
+app.use('/api/emola', emolaRoutes)
+
+// 404 para rotas desconhecidas
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Rota não encontrada' })
+})
+
+// Erros não tratados (ex.: JSON inválido no body)
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ success: false, error: 'JSON inválido' })
   }
-});
+  console.error('Erro não tratado:', err)
+  return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
+})
 
-// Exportar o app para que o Render possa gerenciá-lo
-module.exports = app;
-EOF
+const PORT = process.env.PORT || 3000
+
+app.listen(PORT, () => {
+  console.log(`🚀 Backend em execução na porta ${PORT}`)
+  console.log('📚 Rotas disponíveis: /health, /api/leads, /api/emola')
+}).on('error', (err) => {
+  console.error(`❌ Erro ao iniciar servidor: ${err.message}`)
+  process.exit(1)
+})
+
+export default app

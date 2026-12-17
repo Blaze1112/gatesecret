@@ -6,8 +6,6 @@
  *   supabase gen types --pg --schema public --out packages/shared/supabaseTypes.ts
  */
 
-import { supabase } from '../backend/src/supabaseClient.js' // Ajustar import conforme estrutura real
-
 // ---------------------------------------------------------------------------
 // USER
 // ---------------------------------------------------------------------------
@@ -48,7 +46,8 @@ export interface Transaction {
   user_id: string               // uuid, FK → users.id (quem fez a transação)
   lead_id?: string              // uuid, FK → leads.id (lead associado, pode ser null)
   amount: number                // valor da transação
-  currency: 'BRL' | 'USD' | 'EUR' | 'MT' | string   // moeda
+  currency: 'MZN' | 'USD' | 'EUR' | string   // moeda (padrão MZN)
+  type: 'deposit' | 'credit' | 'transfer' | 'payment' | 'withdrawal' | 'fee' | 'check' | string // deposit/credit somam ao saldo
   status: 'pending' | 'completed' | 'failed' | 'refunded' // status financeiro
   description?: string          // descrição livre
   created_at: string            // timestamp ISO

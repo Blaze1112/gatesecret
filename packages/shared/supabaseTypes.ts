@@ -30,7 +30,6 @@ type PublicUser = {
   created_at: string
   updated_at: string
   phone: string | null
-  confirmation_sent_at: string | null
 }
 
 // Tipos exportados para uso no shared/
@@ -66,6 +65,7 @@ type PublicTransaction = {
   lead_id: string | null
   amount: number
   currency: string
+  type: string
   status: string
   description: string | null
   created_at: string

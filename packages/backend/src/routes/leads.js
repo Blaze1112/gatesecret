@@ -1,25 +1,40 @@
 /**
- * Rotas de Leads usando Supabase Client.
- * 
- * Substitui a versão antiga que usava pg (PostgreSQL direto).
- * Agora todas as operações de banco de dados passam pelo Supabase,
- * o que garante RLS (Row Level Security) automático e tipos consistentes.
+ * Rotas de Leads (montadas em /api/leads). Todas exigem autenticação.
+ *
+ * O backend usa o cliente admin (service role), que contorna o RLS:
+ * por isso cada consulta filtra explicitamente por `user_id = req.user.id`.
  */
 
+import { Router } from 'express'
 import { supabase } from '../supabaseClient.js'
+import { requireAuth } from '../middleware/auth.js'
+
+const router = Router()
+router.use(requireAuth)
+
+// Campos que o cliente pode definir/alterar num lead
+const EDITABLE_FIELDS = ['title', 'email', 'phone', 'status', 'value', 'source', 'notes']
+const VALID_STATUSES = ['new', 'contacted', 'qualified', 'closed', 'lost']
+
+function pickEditable(body = {}) {
+  const result = {}
+  for (const field of EDITABLE_FIELDS) {
+    if (body[field] !== undefined) result[field] = body[field]
+  }
+  return result
+}
 
 /**
  * GET /api/leads
- * Lista os leads do usuário autenticado.
- * 
- * Middleware esperado: req.user.id contém o ID do usuário (do Supabase Auth).
+ * Lista os leads do utilizador autenticado.
  */
-export async function getLeads(req, res) {
+router.get('/', async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('leads')
       .select('*')
-      .eq('user_id', req.user.id) // RLS: só vê seus próprios leads
+      .eq('user_id', req.user.id)
+      .order('created_at', { ascending: false })
 
     if (error) {
       console.error('Erro ao buscar leads:', error)
@@ -31,42 +46,31 @@ export async function getLeads(req, res) {
     console.error('Exceção em getLeads:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 /**
  * POST /api/leads
- * Cria um novo lead para o usuário autenticado.
- * 
- * Corpo esperado no request:
- * {
- *   title: string,
- *   email: string (opcional),
- *   phone: string (opcional),
- *   source: string (opcional),
- *   notes: string (opcional)
- * }
+ * Corpo: { title, email?, phone?, value?, source?, notes? }
  */
-export async function createLead(req, res) {
+router.post('/', async (req, res) => {
   try {
-    const { title, email, phone, source, notes } = req.body
+    const fields = pickEditable(req.body)
 
-    if (!title) {
+    if (!fields.title) {
       return res.status(400).json({ success: false, error: 'Título é obrigatório' })
+    }
+    if (fields.status && !VALID_STATUSES.includes(fields.status)) {
+      return res.status(400).json({ success: false, error: 'Status inválido' })
     }
 
     const { data, error } = await supabase
       .from('leads')
       .insert([{
-        user_id: req.user.id,
-        title,
-        email,
-        phone,
-        source,
-        notes,
-        status: 'new',        // Status padrão para leads novos
-        created_at: new Date().toISOString()
+        status: 'new',
+        ...fields,
+        user_id: req.user.id
       }])
-      .select() // Retorna o registro inserido
+      .select()
       .single()
 
     if (error) {
@@ -79,29 +83,26 @@ export async function createLead(req, res) {
     console.error('Exceção em createLead:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 /**
  * GET /api/leads/:id
- * Busca um lead específico pelo ID (com verificação de propriedade).
  */
-export async function getLeadById(req, res) {
+router.get('/:id', async (req, res) => {
   try {
-    const { id } = req.params
-
     const { data, error } = await supabase
       .from('leads')
       .select('*')
-      .eq('id', id)
-      .eq('user_id', req.user.id) // Segurança: só pode ver o próprio
-      .single()
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id)
+      .maybeSingle()
 
     if (error) {
-      if (error.code === 'PGRST116') { // 'not found'
-        return res.status(404).json({ success: false, error: 'Lead não encontrado' })
-      }
       console.error('Erro ao buscar lead:', error)
       return res.status(500).json({ success: false, error: error.message })
+    }
+    if (!data) {
+      return res.status(404).json({ success: false, error: 'Lead não encontrado' })
     }
 
     return res.status(200).json({ success: true, data })
@@ -109,31 +110,35 @@ export async function getLeadById(req, res) {
     console.error('Exceção em getLeadById:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 /**
  * PATCH /api/leads/:id
- * Atualiza um lead existente.
- * Apenas o proprietário do lead pode atualizá-lo (RLS).
+ * Só altera os campos permitidos (não é possível mudar user_id, id, etc.).
  */
-export async function updateLead(req, res) {
+router.patch('/:id', async (req, res) => {
   try {
-    const { id } = req.params
-    const updates = req.body // { status, notes, email, phone, ... }
+    const updates = pickEditable(req.body)
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ success: false, error: 'Nenhum campo para atualizar' })
+    }
+    if (updates.status && !VALID_STATUSES.includes(updates.status)) {
+      return res.status(400).json({ success: false, error: 'Status inválido' })
+    }
 
     const { data, error } = await supabase
       .from('leads')
-      .update(updates)
-      .eq('id', id)
-      .eq('user_id', req.user.id) // Segurança RLS
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id)
       .select()
-      .single()
+      .maybeSingle()
 
     if (error) {
       console.error('Erro ao atualizar lead:', error)
       return res.status(500).json({ success: false, error: error.message })
     }
-
     if (!data) {
       return res.status(404).json({ success: false, error: 'Lead não encontrado' })
     }
@@ -143,40 +148,33 @@ export async function updateLead(req, res) {
     console.error('Exceção em updateLead:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
 /**
  * DELETE /api/leads/:id
- * Remove um lead (soft delete ou remove permanentemente).
- * Apenas o proprietário pode deletar.
  */
-export async function deleteLead(req, res) {
+router.delete('/:id', async (req, res) => {
   try {
-    const { id } = req.params
-
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('leads')
       .delete()
-      .eq('id', id)
-      .eq('user_id', req.user.id) // Segurança RLS
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id)
+      .select('id')
 
     if (error) {
-      console.error('Erro ao deletar lead:', error)
+      console.error('Erro ao apagar lead:', error)
       return res.status(500).json({ success: false, error: error.message })
     }
+    if (!data || data.length === 0) {
+      return res.status(404).json({ success: false, error: 'Lead não encontrado' })
+    }
 
-    return res.status(200).json({ success: true, data: { id } })
+    return res.status(200).json({ success: true, data: { id: req.params.id } })
   } catch (err) {
     console.error('Exceção em deleteLead:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
   }
-}
+})
 
-// Exporta todas as funções para o roteador Express
-export {
-  getLeads,
-  createLead,
-  getLeadById,
-  updateLead,
-  deleteLead
-}
+export default router

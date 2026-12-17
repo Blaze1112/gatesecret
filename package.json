@@ -2,14 +2,14 @@
   "name": "emola-gateway",
   "private": true,
   "workspaces": [
-    "packages/frontend",
-    "packages/backend",
-    "packages/shared"
+    "packages/*"
   ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "build": "npm run build --workspaces",
-    "dev": "npm run dev --workspaces",
-    "install": "npm install",
-    "start": "node packages/backend/index.js"
+    "build": "npm run build --workspaces --if-present",
+    "dev": "npm run dev --workspace=packages/backend",
+    "start": "npm start --workspace=packages/backend"
   }
 }

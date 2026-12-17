@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: emola-gateway-backend
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: DEFAULT_CURRENCY
+        value: MZN
+      - key: CORS_ORIGINS
+        sync: false
