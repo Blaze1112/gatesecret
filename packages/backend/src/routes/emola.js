@@ -22,6 +22,14 @@ const DEFAULT_CURRENCY = process.env.DEFAULT_CURRENCY || 'MZN'
 const CREDIT_TYPES = ['deposit', 'credit']
 const IGNORED_TYPES = ['check']
 
+// Erros lançados pela função transfer_funds no Postgres
+const TRANSFER_ERRORS = {
+  INVALID_AMOUNT: { status: 400, message: 'Valor deve ser um número maior que zero' },
+  RECIPIENT_NOT_FOUND: { status: 404, message: 'Destinatário não encontrado' },
+  SELF_TRANSFER: { status: 400, message: 'Não pode transferir para si próprio' },
+  INSUFFICIENT_FUNDS: { status: 422, message: 'Saldo insuficiente' }
+}
+
 function parseAmount(value) {
   const amount = typeof value === 'string' ? Number(value) : value
   return typeof amount === 'number' && Number.isFinite(amount) && amount > 0 ? amount : null
@@ -214,8 +222,9 @@ router.get('/saldo', async (req, res) => {
  * POST /api/emola/transfer
  * Corpo: { target_email, amount, description? }
  *
- * Transferência simulada: regista a transação e marca-a como concluída.
- * Em produção, aqui seria chamado o provedor de pagamento.
+ * Transferência interna entre utilizadores: falha com 422 se o saldo não
+ * chegar, 404 se o email de destino não tiver conta. Debita o remetente
+ * (type 'transfer') e credita o destinatário (type 'credit').
  */
 router.post('/transfer', async (req, res) => {
   try {
@@ -229,37 +238,30 @@ router.post('/transfer', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Valor deve ser um número maior que zero' })
     }
 
-    const { data: tx, error: txError } = await supabase
-      .from('transactions')
-      .insert([{
-        user_id: req.user.id,
-        lead_id: null,
-        amount,
-        currency: DEFAULT_CURRENCY,
-        type: 'transfer',
-        status: 'pending',
-        description: description || `Transferência para ${target_email}`
-      }])
-      .select()
-      .single()
+    // Verificação de saldo, débito e crédito numa só transação no Postgres
+    // (ver supabase/migrations/*_transactions_type_and_transfer.sql).
+    const { data, error } = await supabase.rpc('transfer_funds', {
+      p_sender: req.user.id,
+      p_target_email: String(target_email).trim(),
+      p_amount: amount,
+      p_currency: DEFAULT_CURRENCY,
+      p_description: description || null
+    })
 
-    if (txError) {
-      console.error('Erro ao registar transação:', txError)
-      return res.status(500).json({ success: false, error: txError.message })
+    if (error) {
+      const known = TRANSFER_ERRORS[Object.keys(TRANSFER_ERRORS).find((code) => error.message?.includes(code))]
+      if (known) {
+        return res.status(known.status).json({ success: false, error: known.message })
+      }
+      console.error('Erro na transferência:', error)
+      return res.status(500).json({ success: false, error: error.message })
     }
 
-    // Simulação: o gateway confirma imediatamente
-    const { error: updateError } = await supabase
-      .from('transactions')
-      .update({ status: 'completed', updated_at: new Date().toISOString() })
-      .eq('id', tx.id)
-
-    if (updateError) {
-      console.error('Erro ao concluir transação:', updateError)
-      return res.status(500).json({ success: false, error: updateError.message })
-    }
-
-    return res.status(201).json({ success: true, data: { transactionId: tx.id, status: 'completed' } })
+    const result = Array.isArray(data) ? data[0] : data
+    return res.status(201).json({
+      success: true,
+      data: { transactionId: result?.debit_id, status: 'completed' }
+    })
   } catch (err) {
     console.error('Exceção em createTransfer:', err)
     return res.status(500).json({ success: false, error: 'Erro interno do servidor' })
