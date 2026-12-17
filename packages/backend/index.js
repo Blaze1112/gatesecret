@@ -10,6 +10,8 @@ import cors from 'cors'
 
 const { default: leadsRoutes } = await import('./src/routes/leads.js')
 const { default: emolaRoutes } = await import('./src/routes/emola.js')
+const { default: productsRoutes } = await import('./src/routes/products.js')
+const { default: checkoutRoutes } = await import('./src/routes/checkout.js')
 
 const app = express()
 
@@ -26,6 +28,8 @@ app.get('/health', (req, res) => res.json({ status: 'ok' }))
 
 app.use('/api/leads', leadsRoutes)
 app.use('/api/emola', emolaRoutes)
+app.use('/api/products', productsRoutes)
+app.use('/api/checkout', checkoutRoutes)
 
 // 404 para rotas desconhecidas
 app.use((req, res) => {
@@ -45,7 +49,7 @@ const PORT = process.env.PORT || 3000
 
 app.listen(PORT, () => {
   console.log(`🚀 Backend em execução na porta ${PORT}`)
-  console.log('📚 Rotas disponíveis: /health, /api/leads, /api/emola')
+  console.log('📚 Rotas: /health, /api/leads, /api/emola, /api/products, /api/checkout')
 }).on('error', (err) => {
   console.error(`❌ Erro ao iniciar servidor: ${err.message}`)
   process.exit(1)
